@@ -10,11 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - SKILL.md `## Agent Sessions` — how desktop-app approvals behave when the caller is an
-  agent: authorisation is per process tree and every tool call is a new one, so prompts
-  recur; what reduces them (batching, service accounts, "Approve for all applications");
+  agent: the SSH agent and `op` authorise differently, and prompts can recur on every
+  tool call; what reduces them (batching, service accounts, "Approve for all applications");
   what happens to commands nobody can approve (`authorization timeout`, and
-  `failed to fill whole buffer` from `op-ssh-sign`); and the ssh flags that hide the prompt
-  (`BatchMode=yes`) or disguise it (`Connection timed out during banner exchange`)
+  `failed to fill whole buffer` from `op-ssh-sign`); and how a pending approval can look like a network fault
+  (`Connection timed out during banner exchange`)
 - SKILL.md SSH Agent → Windows: the four failures that break a working agent on native
   Windows — the built-in `ssh-agent` service competing for the named pipe, shell profiles
   that restart it, Git Bash / MSYS2 `ssh` being unable to reach the pipe (which is what an

@@ -305,6 +305,7 @@ Diagnose from the `Will attempt key:` lines, not the agent's key count — the c
 even when every key is being filtered out:
 ```bash
 ssh -G <host> | grep -E '^identit'        # identitiesonly yes? see the caveat below
+# the next line attempts authentication, so it can raise an approval prompt
 ssh -v -o BatchMode=yes <host> exit 2>&1 | grep 'Will attempt key'
 # lines ending in "agent" = the agent's keys are being offered
 ```
@@ -516,12 +517,14 @@ Bash call that creates it.
 How the desktop-app approval model behaves when the caller is an agent rather than a person at
 a terminal.
 
-**Approvals are per process tree, and every tool call is a new tree.** 1Password authorises "a
-specific application (including all of its subprocesses)" for the session duration set under
-Settings → Developer. An agent harness starts a fresh shell for each tool call, so each call can
-count as a new application: the session never accumulates and a prompt can appear on nearly
-every `op`, `ssh` or signed `git` call. Setting "Ask approval for each new" to **application**
-(rather than application *and terminal session*) is still correct, but it does not stop this.
+**The SSH agent and `op` authorise differently.** By default the SSH agent authorises "a specific
+application (including all of its subprocesses)" for each key, for the agent session duration. The
+`op` CLI authorises per terminal session, expiring after 10 minutes of inactivity with a 12 hour
+hard limit; on macOS and Linux that extends to sub-shells, while on Windows "commands executed in a
+sub-shell require separate authorization". An agent harness starts a fresh shell for each tool call,
+and prompts have been observed to recur on nearly every `op`, `ssh` or signed `git` call. For the SSH
+agent, setting "Ask approval for each new" to **application** (rather than application *and terminal
+session*) is still correct, but has not been observed to stop this.
 On macOS approvals have been observed to persist across agent calls far more often than on
 Windows, so a fix "verified on the Mac" may not carry over — test each platform separately.
 
@@ -533,8 +536,10 @@ What actually reduces prompts:
 2. **Service account** for anything that must run unattended (see Service Accounts) — no desktop
    app, no prompt. It does not cover the SSH agent or commit signing, which always go through the
    desktop app.
-3. **"Approve for all applications"** on the prompt grants a temporary all-process authorisation —
-   useful for one long session, not a configuration.
+3. **"Approve for all applications"** on the SSH authorisation prompt (also available as a setting)
+   lets every process running under your OS user use that key for the rest of the agent session, not
+   just the agent harness. It weakens the approval control: leave it to the user to choose, and do
+   not recommend it on a shared or untrusted machine. It does not apply to `op` CLI approvals.
 
 **Commands nobody can approve.** A command started in the background, or while nobody is at the
 machine, raises a prompt that may open behind other windows and then expires. `op` fails with
@@ -545,14 +550,15 @@ raises another prompt. Ask the user to run the command themselves while they are
 Claude Code, `! <command>` runs it in the session so the output lands in the conversation and the
 approval is tied to their own action.
 
-**SSH flags that hide the prompt.** `-o BatchMode=yes` fails immediately without ever raising the
-approval, so it looks like a hard authentication failure. To let the dialog appear without hanging
-on an unanswerable password prompt, use `-o BatchMode=no -o NumberOfPasswordPrompts=0`. While an
-approval is pending, a ProxyJump connection reports `Connection timed out during banner exchange`,
-which reads like a network fault.
+**Pending approvals can look like other faults.** `-o BatchMode=yes` turns off ssh's own password,
+passphrase and host key prompts. It does not turn off public key authentication through the agent,
+so do not rely on it to avoid an approval dialog. While an approval is pending, a ProxyJump
+connection can report `Connection timed out during banner exchange`, which reads like a network
+fault.
 
 **`ssh-add -l` proves nothing about signing.** Listing keys needs no authorisation; using one does.
-A healthy key list followed by a failed push or signature means an approval was missing, not a key.
+A healthy key list followed by a failed push or signature can mean a missing approval rather than a
+missing key. Also rule out `IdentitiesOnly`, `MaxAuthTries` and, on Windows, the competing service.
 
 ## Error Catalog
 
@@ -642,7 +648,7 @@ Commands that worked start failing / op asks to authenticate again mid-session
 
 "Connection timed out during banner exchange" through a ProxyJump
 → Often an approval pending on the desktop, not a network fault
-→ Fix: check for the prompt; avoid -o BatchMode=yes, which suppresses it (see Agent Sessions)
+→ Fix: check for the prompt on the desktop (see Agent Sessions)
 
 "No principal matched" from git log --show-signature (GitHub may still show Verified)
 → The allowed-signers file exists but has no line for the committer email. git still prints
