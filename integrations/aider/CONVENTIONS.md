@@ -549,6 +549,8 @@ read like key corruption and are only an unanswered dialog. Do not retry in a lo
 raises another prompt. Ask the user to run the command themselves while they are at the desk: in
 Claude Code, `! <command>` runs it in the session so the output lands in the conversation and the
 approval is tied to their own action.
+Never use that for a command that prints a secret (`op read`, `--reveal`): the value would land in
+the conversation too.
 
 **Pending approvals can look like other faults.** `-o BatchMode=yes` turns off ssh's own password,
 passphrase and host key prompts. It does not turn off public key authentication through the agent,
