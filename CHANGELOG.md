@@ -10,8 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - SKILL.md `## Agent Sessions` — how desktop-app approvals behave when the caller is an
-  agent: the SSH agent and `op` authorise differently, and prompts can recur on every
-  tool call; what reduces them (batching, service accounts, "Approve for all applications");
+  agent: the SSH agent and `op` authorize differently, and prompts can recur on every
+  tool call; what reduces them (batching, service accounts, "Approve for all applications", with its
+  security trade-off);
   what happens to commands nobody can approve (`authorization timeout`, and
   `failed to fill whole buffer` from `op-ssh-sign`); and how a pending approval can look like a network fault
   (`Connection timed out during banner exchange`)
@@ -25,7 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Error catalog: Windows `Permission denied` with keys listed, Git Bash "Could not open a
   connection", `authorization timeout`, `failed to fill whole buffer`, and
   `Connection timed out during banner exchange`
-- Decision router and README table rows for the above
+- Decision router and README table rows, and `when_to_use` trigger phrases, for the above
+- Security rule 7: agents ask before disabling services, editing shell profiles or global git
+  config, creating a service account, or bypassing commit signing
 
 ## [1.2.0] - 2026-11-15
 

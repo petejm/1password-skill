@@ -12,7 +12,7 @@
 | Don't know the vault, item, or field name | → Runtime Access |
 | Setting up op:// in config files / .env | → Config File Patterns |
 | SSH agent not responding / wrong socket path | → SSH Agent |
-| Windows: `ssh-add -l` lists keys but `git push` / `ssh` still fails | → SSH Agent |
+| Native Windows, including Git Bash: any `git push` / `ssh` auth failure (use the Windows list there, before Auth Recovery) | → SSH Agent |
 | Git commit signing setup or failures | → Git Signing |
 | Approval prompt on every agent tool call, or `authorization timeout` | → Agent Sessions |
 | `gh`, `aws`, or `claude` should authenticate through 1Password | → Shell Plugins |
@@ -30,10 +30,14 @@
 4. Never store secrets in files — use `op run --env-file` or `op inject` for templating.
 5. Don't bypass security hooks — if a hook blocks `.1password/` paths, fix the approach (set `SSH_AUTH_SOCK` in shell profile, not per-command).
 6. 1Password's Secure AI access guidance: strip hardcoded secrets out of AI/MCP tool configs and let `op run` supply them at launch. See the MCP server pattern under Config File Patterns. This keeps secrets out of the config file; it does not stop the launched program from printing them.
+7. Ask before changing the user's machine or credentials: disabling services, editing shell profiles or global git config, creating a service account, or bypassing commit signing. Show the command and wait for approval.
 
 ## Auth Recovery
 
 The most common use case: SSH or git operations fail with auth errors after 1Password locked.
+
+**Native Windows, including Git Bash:** go to SSH Agent → Windows first. Do not run `ssh-add` or
+`ssh -T` until its service check passes.
 
 **Step 1: Trigger biometric unlock**
 ```bash
@@ -279,9 +283,11 @@ as `Permission denied (publickey)`, which looks like an authentication problem a
    `git push` reaches the empty Windows agent. Check its state first — this is read-only and
    raises no prompt:
    ```powershell
-   Get-Service ssh-agent        # want: Status Stopped, StartType Disabled
+   Get-Service ssh-agent | Select-Object Status, StartType   # want: Stopped, Disabled
    ```
-   If it is not both, run from an elevated PowerShell started with `-NoProfile`:
+   If it is not both, ask the user before fixing it: this disables the Windows agent machine-wide,
+   including any non-1Password keys loaded in it. With their approval, from an elevated PowerShell
+   started with `-NoProfile`:
    `Stop-Service ssh-agent -Force; Set-Service ssh-agent -StartupType Disabled`.
    While it is still `Manual`, do not "diagnose" with `ssh-add` or `ssh -T`: they can
    demand-start the service and take the pipe from a healthy 1Password agent.
@@ -302,7 +308,8 @@ as `Permission denied (publickey)`, which looks like an authentication problem a
    a path) is fine for opting a host out.
 
 Diagnose from the `Will attempt key:` lines, not the agent's key count — the count looks healthy
-even when every key is being filtered out:
+even when every key is being filtered out. From Git Bash on Windows, replace `ssh` with
+`/c/Windows/System32/OpenSSH/ssh.exe` in both commands; the bundled `ssh` never sees the agent:
 ```bash
 ssh -G <host> | grep -E '^identit'        # identitiesonly yes? see the caveat below
 # the next line attempts authentication, so it can raise an approval prompt
@@ -342,9 +349,9 @@ list in `agent.toml`.
 > `Permission denied (publickey)`. Pin it to the key's **public** half — save the public key from
 > 1Password as `~/.ssh/<name>.pub` and set `IdentityFile ~/.ssh/<name>.pub`. A `Host *` block
 > carrying `IdentitiesOnly yes` left over from when private keys were on disk is a common cause
-> of the agent "suddenly" not working after those keys are deleted. If your ssh build rejects a
-> `.pub` identity file with `invalid format`, drop `IdentitiesOnly` and narrow `agent.toml`
-> instead.
+> of the agent "suddenly" not working after those keys are deleted. If ssh reports `invalid format`
+> for the `.pub` file, first confirm that this ssh client can reach the agent and that the agent
+> offers that key; only then drop `IdentitiesOnly` and narrow `agent.toml` instead.
 
 **agent.toml — which keys the agent offers.** Without this file the agent offers only SSH key items
 in your default Personal, Private, or Employee vault, so a key in a Work or shared vault is
@@ -430,6 +437,7 @@ look like success:
 - "Load key ... invalid format" → wrong key type or corrupted `user.signingkey`
 - "No principal matched" → the allowed-signers file has no line for the committer email; git still exits 0, so treat this as a failure even though the line above it says "Good ... signature"
 - "Unverified" on GitHub → signing key not registered, or `user.email` mismatch
+- "failed to fill whole buffer" → usually an unanswered approval prompt; do not retry in a loop. See Agent Sessions
 - Signing fails despite `op account get` working → check `gpg.ssh.program` path (differs by OS)
 
 ## Shell Plugins
@@ -517,26 +525,29 @@ Bash call that creates it.
 How the desktop-app approval model behaves when the caller is an agent rather than a person at
 a terminal.
 
-**The SSH agent and `op` authorise differently.** By default the SSH agent authorises "a specific
+**The SSH agent and `op` authorize differently.** By default the SSH agent authorizes "a specific
 application (including all of its subprocesses)" for each key, for the agent session duration. The
-`op` CLI authorises per terminal session, expiring after 10 minutes of inactivity with a 12 hour
+`op` CLI authorizes per terminal session, expiring after 10 minutes of inactivity with a 12 hour
 hard limit; on macOS and Linux that extends to sub-shells, while on Windows "commands executed in a
-sub-shell require separate authorization". An agent harness starts a fresh shell for each tool call,
-and prompts have been observed to recur on nearly every `op`, `ssh` or signed `git` call. For the SSH
-agent, setting "Ask approval for each new" to **application** (rather than application *and terminal
-session*) is still correct, but has not been observed to stop this.
-On macOS approvals have been observed to persist across agent calls far more often than on
+sub-shell require separate authorization". Sources: https://www.1password.dev/ssh/agent/security and
+https://www.1password.dev/cli/app-integration-security.
+
+An agent harness starts a fresh shell for each tool call, and on Windows prompts have been observed to
+recur on nearly every `op`, `ssh` or signed `git` call, even with the SSH agent's "Ask approval for
+each new" set to **application**. On macOS approvals have been observed to persist across agent calls far more often than on
 Windows, so a fix "verified on the Mac" may not carry over — test each platform separately.
 
 What actually reduces prompts:
 
-1. **Batch.** One script or one `op run` that does ten secret-consuming steps costs one approval;
-   ten tool calls can cost ten. Keep signing on one machine and send artifacts to it, rather than
-   running `op` on several.
+1. **Batch.** One `op run` with every reference in one env file usually costs one approval; ten tool
+   calls can cost ten. A script can still prompt once per SSH key, separately for `op`, and on Windows
+   once per sub-shell. If prompts continue, stop and tell the user. Keep signing on one machine
+   rather than signing on several.
 2. **Service account** for anything that must run unattended (see Service Accounts) — no desktop
-   app, no prompt. It does not cover the SSH agent or commit signing, which always go through the
-   desktop app.
-3. **"Approve for all applications"** on the SSH authorisation prompt (also available as a setting)
+   app, no prompt. Creating one is the user's decision and the user's command: do not run
+   `op service-account create` yourself, because it prints the token. It does not cover the SSH agent
+   or commit signing, which always go through the desktop app.
+3. **"Approve for all applications"** on the SSH authorization prompt (also available as a setting)
    lets every process running under your OS user use that key for the rest of the agent session, not
    just the agent harness. It weakens the approval control: leave it to the user to choose, and do
    not recommend it on a shared or untrusted machine. It does not apply to `op` CLI approvals.
@@ -545,12 +556,15 @@ What actually reduces prompts:
 machine, raises a prompt that may open behind other windows and then expires. `op` fails with
 `authorization timeout`; signed commits and tags fail with
 `error: 1Password: failed to fill whole buffer` and `fatal: failed to write commit object`, which
-read like key corruption and are only an unanswered dialog. Do not retry in a loop — each retry
+read like key corruption but are commonly an unanswered dialog. Do not retry in a loop — each retry
 raises another prompt. Ask the user to run the command themselves while they are at the desk: in
 Claude Code, `! <command>` runs it in the session so the output lands in the conversation and the
 approval is tied to their own action.
 Never use that for a command that prints a secret (`op read`, `--reveal`): the value would land in
 the conversation too.
+
+If the user is away, leave the changes uncommitted, report it and stop. Do not bypass signing
+(`--no-gpg-sign`, `commit.gpgsign=false`) unless the user says so.
 
 **Pending approvals can look like other faults.** `-o BatchMode=yes` turns off ssh's own password,
 passphrase and host key prompts. It does not turn off public key authentication through the agent,
@@ -558,7 +572,7 @@ so do not rely on it to avoid an approval dialog. While an approval is pending, 
 connection can report `Connection timed out during banner exchange`, which reads like a network
 fault.
 
-**`ssh-add -l` proves nothing about signing.** Listing keys needs no authorisation; using one does.
+**`ssh-add -l` proves nothing about signing.** Listing keys needs no authorization; using one does.
 A healthy key list followed by a failed push or signature can mean a missing approval rather than a
 missing key. Also rule out `IdentitiesOnly`, `MaxAuthTries` and, on Windows, the competing service.
 
@@ -571,14 +585,14 @@ substring rather than a whole error line. Entries below quote that substring, or
 symptom where the exact wording is not something this skill verified.
 
 "Permission denied (publickey)"
-→ 1Password locked or SSH agent not configured
+→ 1Password locked or SSH agent not configured (native Windows: see SSH Agent → Windows before
+  running ssh-add)
 → Fix: `op account get` (triggers biometric), `ssh-add -l` to verify keys loaded
 
 "Permission denied (publickey)" on Windows while ssh-add -l lists the 1Password keys
 → The Windows ssh-agent service is answering on the same pipe, or IdentitiesOnly yes is
   filtering every agent key out
-→ Fix: Get-Service ssh-agent must show Stopped + Disabled; check ssh -G <host> for
-  identitiesonly yes. See SSH Agent → Windows
+→ Fix: follow SSH Agent → Windows (service check, then ssh -G <host> for identitiesonly yes)
 
 "Could not open a connection to your authentication agent" in Git Bash / MSYS2 on Windows
 → MSYS ssh cannot reach the named pipe; the 1Password agent may be fine
@@ -599,7 +613,8 @@ ssh-add -l reports no agent connection on Linux while the desktop app is running
 
 "Too many authentication failures"
 → Agent offered more keys than the server's MaxAuthTries (default 6) before the right one
-→ Fix: pin the key per host with IdentityFile + `IdentitiesOnly yes`, or narrow agent.toml
+→ Fix: narrow agent.toml, or pin the key per host with `IdentitiesOnly yes` and an IdentityFile
+  that is the key's public half saved on disk (see SSH Agent; without it every key is rejected)
 
 op fails at startup mentioning 1Password Connect, with OP_CONNECT_HOST/OP_CONNECT_TOKEN set
 → OP_CONNECT_HOST/OP_CONNECT_TOKEN route op at a Connect server, whose supported command
@@ -640,17 +655,18 @@ Commands that worked start failing / op asks to authenticate again mid-session
 "authorization timeout"
 → The approval prompt was raised and nobody answered it — common for background or unattended
   commands, whose prompt can open behind other windows
-→ Fix: have the user run the command while at the desk (Claude Code: `! <command>`). See
-  Agent Sessions
+→ Fix: have the user run the command while at the desk (Claude Code: `! <command>`, but
+  never for a command that prints a secret). See Agent Sessions
 
 "failed to fill whole buffer" followed by "fatal: failed to write commit object"
-→ op-ssh-sign's approval prompt went unanswered; the key is fine
-→ Fix: re-run while the user is present. A service account does not help — signing always
+→ Usually op-ssh-sign's approval prompt went unanswered
+→ Fix: re-run once while the user is present, not in a loop (see Agent Sessions). If it recurs,
+  check that the 1Password app is running and unlocked. A service account does not help — signing always
   goes through the desktop app
 
 "Connection timed out during banner exchange" through a ProxyJump
-→ Often an approval pending on the desktop, not a network fault
-→ Fix: check for the prompt on the desktop (see Agent Sessions)
+→ Can be an approval pending on the desktop
+→ Fix: check for the prompt (see Agent Sessions); if there is none, treat it as a network fault
 
 "No principal matched" from git log --show-signature (GitHub may still show Verified)
 → The allowed-signers file exists but has no line for the committer email. git still prints
